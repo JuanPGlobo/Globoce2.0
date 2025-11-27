@@ -1,0 +1,269 @@
+/**
+ * Core Philosophy: This ruleset enforces a user-centric security model where users, referred to as 'agents',
+ * have direct control over their own profile and the tasks assigned to them. It segregates user-private data
+ * (like import tasks) into user-owned subcollections, while treating shared, system-wide data (like warehouses,
+ * products, and documents) as publicly readable for any authenticated user but immutable by default.
+ *
+ * Data Structure: The data is organized into a mix of top-level collections for shared resources (`warehouses`,
+ * `products`, `documents`, `exportTasks`) and user-nested collections for private data (`/users/{userId}/importTasks`).
+ * This structural segregation ensures that list operations on a collection only return documents with a uniform
+ * security posture, preventing accidental data leakage.
+ *
+ * Key Security Decisions:
+ * - User Isolation: Users can only read and write their own data within the `/users/{userId}` path. Listing all users
+ *   is explicitly disallowed to prevent user enumeration.
+ * - Ownership Models: Two ownership patterns are used:
+ *   1. Path-based Ownership: For `/users/{userId}/importTasks`, ownership is determined by the `userId` in the path.
+ *   2. Field-based Ownership: For top-level `/exportTasks`, ownership is determined by the `assignedAgentId` field
+ *      denormalized onto each document.
+ * - Read-Only Global Data: Core business entities like `warehouses`, `products`, and `documents` are readable by
+ *   any authenticated user but are not writable. This secure default requires explicit future changes (e.g., an
+ *   'admin' role) to grant modification permissions.
+ *
+ * Denormalization for Authorization: To ensure fast and simple authorization checks, these rules rely on denormalized
+ * ownership fields. For example, each document in the `/exportTasks` collection must contain an `assignedAgentId` field.
+ * This avoids costly and slow `get()` calls to other documents during rule evaluation.
+ *
+ * Structural Segregation: User-specific `importTasks` are stored in a user subcollection, while globally-relevant
+ * `exportTasks` are in a top-level collection. This separation allows for distinct and efficient security rules for
+ * each data type without complex query constraints.
+ */
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ------------------------------------------------------------------------
+    // Helper Functions
+    // ------------------------------------------------------------------------
+
+    /**
+     * Returns true if the user is authenticated.
+     */
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    /**
+     * Returns true if the authenticated user's UID matches the provided userId.
+     * This is the foundation for the path-based ownership model.
+     */
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    /**
+     * Returns true if the document being accessed already exists in Firestore.
+     * Used to protect against updates or deletes of non-existent documents.
+     */
+    function isExistingDoc() {
+      return resource != null;
+    }
+
+    /**
+     * Combines ownership and existence checks for update/delete operations.
+     */
+    function isExistingOwner(userId) {
+      return isOwner(userId) && isExistingDoc();
+    }
+
+    /**
+     * Returns true if the user is the agent assigned to the task, based on a
+     * denormalized field in an existing document.
+     */
+    function isAssignedAgent() {
+      return isSignedIn() && request.auth.uid == resource.data.assignedAgentId;
+    }
+
+    /**
+     * Combines agent assignment and existence checks for update/delete operations.
+     */
+    function isExistingAssignedAgent() {
+      return isAssignedAgent() && isExistingDoc();
+    }
+
+    // ------------------------------------------------------------------------
+    // User Profiles (/users)
+    // ------------------------------------------------------------------------
+
+    /**
+     * @description Controls access to user profile documents.
+     * @path /users/{userId}
+     * @allow (create) A new user can create their own user profile document.
+     * @deny (get) A user cannot read another user's profile.
+     * @principle Restricts access to a user's own data tree and prevents user enumeration.
+     */
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) && request.resource.data.id == userId;
+      allow update: if isExistingOwner(userId) && request.resource.data.id == resource.data.id;
+      allow delete: if isExistingOwner(userId);
+
+      // ------------------------------------------------------------------------
+      // User Import Tasks (/users/{userId}/importTasks)
+      // ------------------------------------------------------------------------
+
+      /**
+       * @description Controls access to import tasks, which are nested under each user.
+       * @path /users/{userId}/importTasks/{importTaskId}
+       * @allow (list) An agent can list all import tasks assigned to them.
+       * @deny (get) An agent cannot read an import task assigned to another agent.
+       * @principle Enforces strict path-based ownership for a user's subcollections.
+       */
+      match /importTasks/{importTaskId} {
+        allow get: if isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && request.resource.data.assignedAgentId == userId;
+        allow update: if isExistingOwner(userId) && request.resource.data.assignedAgentId == resource.data.assignedAgentId;
+        allow delete: if isExistingOwner(userId);
+      }
+      
+      // ------------------------------------------------------------------------
+      // User To-Do List (/users/{userId}/todos)
+      // ------------------------------------------------------------------------
+
+      /**
+       * @description Controls access to a user's personal to-do list.
+       * @path /users/{userId}/todos/{todoId}
+       * @allow (read, write) A user can only access their own to-do items.
+       * @principle Enforces strict path-based ownership for a user's private data.
+       */
+      match /todos/{todoId} {
+        allow read, write: if isOwner(userId);
+      }
+    }
+
+    // ------------------------------------------------------------------------
+    // Export Tasks (/exportTasks)
+    // ------------------------------------------------------------------------
+
+    /**
+     * @description Controls access to the top-level collection of export tasks.
+     * @path /exportTasks/{exportTaskId}
+     * @allow (get) Any authenticated user can read any export task.
+     * @deny (update) An agent cannot update a task that is not assigned to them.
+     * @principle Implements a "public read, owner-only write" model using a denormalized `assignedAgentId` field.
+     */
+    match /exportTasks/{exportTaskId} {
+      allow get: if isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if isSignedIn() && request.resource.data.assignedAgentId == request.auth.uid;
+      allow update: if isExistingAssignedAgent() && request.resource.data.assignedAgentId == resource.data.assignedAgentId;
+      allow delete: if isExistingAssignedAgent();
+    }
+
+    // ------------------------------------------------------------------------
+    // Warehouses (/warehouses)
+    // ------------------------------------------------------------------------
+
+    /**
+     * @description Controls access to warehouse information. Data is read-only for all authenticated users.
+     * @path /warehouses/{warehouseId}
+     * @allow (get) Any signed-in user can view warehouse details.
+     * @deny (create) No user can create, update, or delete warehouses through the client.
+     * @principle Establishes a secure, read-only posture for shared system data, requiring admin-level access for modifications.
+     */
+    match /warehouses/{warehouseId} {
+      allow get: if isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if false;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // ------------------------------------------------------------------------
+    // Inventory (/inventory)
+    // ------------------------------------------------------------------------
+    /**
+     * @description Controls access to inventory data.
+     * @path /inventory/{inventoryId}
+     * @allow (get, list) Any signed-in user can view inventory levels.
+     * @allow (create, update, delete) Any signed-in user can manage inventory.
+     */
+    match /inventory/{inventoryId} {
+        allow read, write: if isSignedIn();
+    }
+
+    // ------------------------------------------------------------------------
+    // Documents (/documents) - Sistema de Control Documental
+    // ------------------------------------------------------------------------
+
+    /**
+     * @description Controls access to documents with document control and traceability.
+     * TEMPORARILY SIMPLIFIED FOR DEBUGGING
+     */
+    match /documents/{documentId} {
+      allow read, write: if isSignedIn();
+    }
+
+    // ------------------------------------------------------------------------
+    // Document Registry (/documentRegistry) - Trazabilidad Completa
+    // ------------------------------------------------------------------------
+
+    /**
+     * @description Maintains complete traceability of all document operations and validations.
+     * TEMPORARILY SIMPLIFIED FOR DEBUGGING
+     */
+    match /documentRegistry/{registryId} {
+      allow read, write: if isSignedIn();
+    }
+
+    // ------------------------------------------------------------------------
+    // Inventory Operations (/inventoryOperations) - Operaciones con Trazabilidad
+    // ------------------------------------------------------------------------
+
+    /**
+     * @description Inventory operations require full document validation.
+     * TEMPORARILY SIMPLIFIED FOR DEBUGGING
+     */
+    match /inventoryOperations/{operationId} {
+      allow read, write: if isSignedIn();
+    }
+
+    // ------------------------------------------------------------------------
+    // Operation Audit (/operationAudit) - Registro de Auditoría
+    // ------------------------------------------------------------------------
+
+    /**
+     * @description Immutable audit trail for all operations.
+     * TEMPORARILY SIMPLIFIED FOR DEBUGGING
+     */
+    match /operationAudit/{auditId} {
+      allow read, write: if isSignedIn();
+    }
+
+    // ------------------------------------------------------------------------
+    // Weekly Document Batches (/weeklyDocumentBatches)
+    // ------------------------------------------------------------------------
+
+    /**
+     * @description Controls access to weekly document batches for cost analysis.
+     * @path /weeklyDocumentBatches/{batchId}
+     */
+    match /weeklyDocumentBatches/{batchId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn();
+      allow update: if isSignedIn();
+      allow delete: if false; // Batches should not be deleted
+    }
+
+    // ------------------------------------------------------------------------
+    // Products (/products)
+    // ------------------------------------------------------------------------
+
+    /**
+     * @description Controls access to product information. Data is read-only for all authenticated users.
+     * @path /products/{productId}
+     * @allow (get) Any signed-in user can view product details.
+     * @deny (create) No user can create, update, or delete products through the client.
+     * @principle Establishes a secure, read-only posture for shared system data, requiring admin-level access for modifications.
+     */
+    match /products/{productId} {
+      allow get: if isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if false;
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}

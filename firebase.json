@@ -1,0 +1,16 @@
+{
+  "firestore": {
+    "rules": "firestore.rules"
+  },
+  "apphosting": {
+    "serviceId": "studio-app-hosted",
+    "sourceDir": "./",
+    "buildCommand": "npm run build",
+    "env": [
+      {"variable": "NODE_OPTIONS", "value": "--end-legacy-op-evaluator=false"},
+      {"variable": "OPENAI_API_KEY", "secret": "my-openai-key"},
+      {"variable": "GEMINI_API_KEY"}
+    ],
+    "timeoutMinutes": 30
+  }
+}

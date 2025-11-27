@@ -1,0 +1,477 @@
+{
+  "auditReport": {
+    "metadata": {
+      "reportId": "AI-AUDIT-GLOBOSCE-20251126-001",
+      "auditDate": "2025-11-26T15:25:00-06:00",
+      "systemVersion": "GlobosCE v2.0",
+      "auditor": "Agente de Auditoría de Sistemas e Integración (AI)",
+      "objective": "Verificar funcionalidad completa desde creación de tarea hasta asiento de inventario/costos"
+    },
+    "executiveSummary": {
+      "globalScore": 62,
+      "status": "NO_APTO_PARA_PRODUCCION",
+      "categories": [
+        {
+          "name": "Arquitectura del Sistema",
+          "status": "IMPLEMENTED",
+          "score": 95
+        },
+        {
+          "name": "Seguridad RLS",
+          "status": "PARTIAL",
+          "score": 60
+        },
+        {
+          "name": "Campos de Compliance Aduanero",
+          "status": "NOT_IMPLEMENTED",
+          "score": 0
+        },
+        {
+          "name": "Flujo de Importación",
+          "status": "PARTIAL",
+          "score": 70
+        },
+        {
+          "name": "Flujo de Exportación",
+          "status": "PARTIAL",
+          "score": 65
+        },
+        {
+          "name": "Sistema de Auditoría",
+          "status": "IMPLEMENTED",
+          "score": 85
+        },
+        {
+          "name": "Integración IA (Gemini)",
+          "status": "IMPLEMENTED",
+          "score": 80
+        },
+        {
+          "name": "Trazabilidad Fiscal",
+          "status": "INCOMPLETE",
+          "score": 40
+        }
+      ]
+    },
+    "rlsComplianceReport": {
+      "status": "PARTIAL_FAILURE",
+      "summary": "Las políticas RLS están habilitadas pero no implementan granularidad por rol",
+      "findings": [
+        {
+          "issue": "Sin filtro por rol",
+          "description": "Todos los usuarios autenticados ven todo el inventario",
+          "risk": "HIGH",
+          "table": "inventory"
+        },
+        {
+          "issue": "Sin protección de costos",
+          "description": "WAREHOUSE puede ver precios unitarios (unit_price, total_value)",
+          "risk": "HIGH",
+          "table": "inventory"
+        },
+        {
+          "issue": "Sin restricción CARRIER",
+          "description": "Transportista puede ver datos de tareas no asignadas",
+          "risk": "MEDIUM",
+          "table": "import_tasks, export_tasks"
+        },
+        {
+          "issue": "Sin enmascaramiento de campos sensibles",
+          "description": "Campos sensibles expuestos a todos los roles autenticados",
+          "risk": "HIGH",
+          "table": "inventory, documents"
+        }
+      ],
+      "testedRoles": {
+        "WAREHOUSE": {
+          "canViewCosts": true,
+          "shouldViewCosts": false,
+          "testResult": "FAILED"
+        },
+        "CARRIER": {
+          "canModifyUnassignedTasks": true,
+          "shouldModifyUnassignedTasks": false,
+          "testResult": "FAILED"
+        },
+        "ADMIN": {
+          "hasFullAccess": true,
+          "shouldHaveFullAccess": true,
+          "testResult": "PASSED"
+        }
+      }
+    },
+    "dataIntegrityReport": {
+      "status": "INCOMPLETE",
+      "missingComplianceFields": {
+        "inventory": [
+          {
+            "field": "umc_id",
+            "type": "UUID",
+            "purpose": "Control interno de Unidad de Medida Comercial",
+            "exists": false,
+            "criticality": "HIGH"
+          },
+          {
+            "field": "umt_id",
+            "type": "UUID",
+            "purpose": "Compliance SAT/Aduana - Unidad de Medida de Tarifa",
+            "exists": false,
+            "criticality": "CRITICAL"
+          },
+          {
+            "field": "conversion_factor",
+            "type": "NUMERIC(10,4)",
+            "purpose": "Factor de conversión UMC a UMT para integridad fiscal",
+            "exists": false,
+            "criticality": "CRITICAL"
+          },
+          {
+            "field": "fiscal_entry_date",
+            "type": "TIMESTAMP WITH TIME ZONE",
+            "purpose": "Base para FIFO Fiscal y cálculo de antigüedad",
+            "exists": false,
+            "criticality": "CRITICAL"
+          },
+          {
+            "field": "total_import_cost",
+            "type": "DECIMAL(12,2)",
+            "purpose": "Costo Total de Importación (CTI) para deducción FIFO",
+            "exists": false,
+            "criticality": "HIGH"
+          }
+        ],
+        "import_tasks": [
+          {
+            "field": "ia_validation_status",
+            "type": "TEXT",
+            "purpose": "Control de calidad de extracción IA (PENDING/REJECTED/APPROVED)",
+            "exists": false,
+            "criticality": "HIGH"
+          }
+        ],
+        "documents": [
+          {
+            "field": "is_sensitive",
+            "type": "BOOLEAN",
+            "purpose": "Base para RLS en documentos con datos de costos/precios",
+            "exists": false,
+            "criticality": "CRITICAL"
+          }
+        ]
+      },
+      "existingFields": {
+        "inventory": {
+          "unit_price": true,
+          "total_value": true,
+          "entry_date": true,
+          "bol_number": true,
+          "invoice_number": true
+        },
+        "documents": {
+          "exchange_rate": true,
+          "merchandise_value": true,
+          "customs_duties": true,
+          "iva": true,
+          "total_costs": true
+        }
+      }
+    },
+    "criticalFlowsReport": {
+      "importFlow": {
+        "status": "PARTIAL",
+        "phases": {
+          "phaseA_AcquisitionAndAI": {
+            "step4_1_CreateTask": {
+              "status": "FUNCTIONAL",
+              "autoIdGeneration": true,
+              "idFormat": "IMP-YYYYMMDD-XXX",
+              "issues": []
+            },
+            "step4_2_UploadInvoice": {
+              "status": "FUNCTIONAL",
+              "issues": ["Campo is_sensitive no existe para marcar facturas"]
+            },
+            "step4_3_AIScan": {
+              "status": "PARTIAL",
+              "aiProvider": "Google Gemini",
+              "extractedFields": ["invoiceNumber", "bolNumber", "itemList"],
+              "missingFields": ["exchangeRate", "unitPrice", "umc", "umt"],
+              "issues": ["No cambia estado a IA_PENDING_REVIEW"]
+            }
+          },
+          "phaseB_CustomsAndFiscalEntry": {
+            "step4_4_AIApproval": {
+              "status": "NOT_IMPLEMENTED",
+              "issues": ["No existe estado CUSTOMS_DATA_APPROVED", "No hay flujo de aprobación"]
+            },
+            "step4_5_UploadPedimento": {
+              "status": "FUNCTIONAL",
+              "issues": ["No extrae tipo de cambio automáticamente"]
+            },
+            "step4_6_CustomsRelease": {
+              "status": "PARTIAL",
+              "issues": ["No actualiza fiscal_entry_date"]
+            },
+            "step4_7_WarehouseReceipt": {
+              "status": "PARTIAL",
+              "issues": ["No registra UMC", "No registra UMT", "No calcula CTI"]
+            },
+            "step4_8_RLSTest_WAREHOUSE": {
+              "status": "FAILED",
+              "issues": ["Precios unitarios visibles para rol WAREHOUSE"]
+            }
+          }
+        }
+      },
+      "exportFlow": {
+        "status": "PARTIAL",
+        "phases": {
+          "phaseC_SalesAndDocumentation": {
+            "step5_1_CreateExportTask": {
+              "status": "PARTIAL",
+              "issues": ["No valida stock disponible antes de crear tarea"]
+            },
+            "step5_2_UploadCFDI_A1": {
+              "status": "NOT_IMPLEMENTED",
+              "issues": ["No existe validación de clave A1 de exportación"]
+            }
+          },
+          "phaseD_LogisticsAndDispatch": {
+            "step5_3_UploadCartaPorte": {
+              "status": "FUNCTIONAL",
+              "issues": ["RLS no restringe CARRIER a tareas asignadas"]
+            },
+            "step5_4_UploadPedimentoA1": {
+              "status": "PARTIAL",
+              "issues": ["No liga pedimento a CFDI de ingreso"]
+            },
+            "step5_5_DispatchLoaded": {
+              "status": "NOT_IMPLEMENTED",
+              "issues": ["No deduce inventario automáticamente"]
+            }
+          },
+          "phaseE_FinalAudit": {
+            "step5_6_InventoryReport": {
+              "status": "PARTIAL",
+              "issues": ["No implementa deducción FIFO"]
+            },
+            "step5_7_AuditTable": {
+              "status": "FUNCTIONAL",
+              "eventsRegistered": ["create_import_task", "create_export_task"],
+              "eventsMissing": ["ia_scan_complete", "customs_approval", "inventory_deduction", "fiscal_entry_validation"],
+              "expectedEvents": 10,
+              "actualEvents": 4,
+              "coverage": "35%"
+            }
+          }
+        }
+      },
+      "fifoDeductionTest": {
+        "status": "NOT_IMPLEMENTED",
+        "issues": [
+          "No existe campo fiscal_entry_date para ordenar FIFO",
+          "No hay función de deducción automática",
+          "No se registra costo deducido en auditoría"
+        ]
+      }
+    },
+    "auditSystemReport": {
+      "table": "operation_audit",
+      "structure": {
+        "hasUserId": true,
+        "hasIpAddress": true,
+        "hasTimestamp": true,
+        "hasDetails": true,
+        "hasStatus": true
+      },
+      "eventsAudited": [
+        {
+          "event": "create_import_task",
+          "status": "REGISTERED",
+          "detailsComplete": true
+        },
+        {
+          "event": "create_export_task",
+          "status": "REGISTERED",
+          "detailsComplete": true
+        },
+        {
+          "event": "upload_document",
+          "status": "PARTIAL",
+          "detailsComplete": false
+        }
+      ],
+      "eventsMissing": [
+        "ia_scan_complete",
+        "ia_data_approved",
+        "ia_data_rejected",
+        "customs_release",
+        "inventory_receipt",
+        "inventory_deduction_fifo",
+        "fiscal_entry_validation",
+        "cfdi_validation",
+        "pedimento_linked"
+      ],
+      "traceabilityScore": 35
+    },
+    "codeRecommendations": {
+      "critical": [
+        {
+          "id": "CR-001",
+          "title": "Agregar campos de compliance a inventory",
+          "priority": "CRITICAL",
+          "effort": "4 hours",
+          "sql": "ALTER TABLE inventory ADD COLUMN IF NOT EXISTS umc_id UUID; ALTER TABLE inventory ADD COLUMN IF NOT EXISTS umt_id UUID; ALTER TABLE inventory ADD COLUMN IF NOT EXISTS conversion_factor NUMERIC(10,4); ALTER TABLE inventory ADD COLUMN IF NOT EXISTS fiscal_entry_date TIMESTAMP WITH TIME ZONE; ALTER TABLE inventory ADD COLUMN IF NOT EXISTS total_import_cost DECIMAL(12,2);"
+        },
+        {
+          "id": "CR-002",
+          "title": "Agregar ia_validation_status a import_tasks",
+          "priority": "CRITICAL",
+          "effort": "1 hour",
+          "sql": "ALTER TABLE import_tasks ADD COLUMN IF NOT EXISTS ia_validation_status TEXT DEFAULT 'PENDING' CHECK (ia_validation_status IN ('PENDING', 'REJECTED', 'APPROVED'));"
+        },
+        {
+          "id": "CR-003",
+          "title": "Agregar is_sensitive a documents",
+          "priority": "CRITICAL",
+          "effort": "2 hours",
+          "sql": "ALTER TABLE documents ADD COLUMN IF NOT EXISTS is_sensitive BOOLEAN DEFAULT FALSE;"
+        },
+        {
+          "id": "CR-004",
+          "title": "Implementar RLS granular para WAREHOUSE",
+          "priority": "CRITICAL",
+          "effort": "8 hours",
+          "description": "Crear vista con enmascaramiento de costos para roles warehouse y carrier"
+        }
+      ],
+      "high": [
+        {
+          "id": "CR-005",
+          "title": "Implementar deducción FIFO automática",
+          "priority": "HIGH",
+          "effort": "16 hours",
+          "description": "Crear función que deduzca inventario por fiscal_entry_date ascendente"
+        },
+        {
+          "id": "CR-006",
+          "title": "Validación de stock en exportación",
+          "priority": "HIGH",
+          "effort": "4 hours",
+          "description": "Validar disponibilidad antes de crear tarea de exportación"
+        }
+      ],
+      "medium": [
+        {
+          "id": "CR-007",
+          "title": "Mejorar extracción IA para compliance",
+          "priority": "MEDIUM",
+          "effort": "8 hours",
+          "description": "Agregar campos exchangeRate, unitPrice, umc, umt al schema de extracción"
+        },
+        {
+          "id": "CR-008",
+          "title": "Validación CFDI clave A1",
+          "priority": "MEDIUM",
+          "effort": "4 hours",
+          "description": "Implementar validación de clave de exportación A1 en CFDI"
+        }
+      ]
+    },
+    "complianceMatrix": [
+      {
+        "requirement": "IDs Operativos Inteligentes",
+        "implemented": 100,
+        "missing": null,
+        "priority": null
+      },
+      {
+        "requirement": "Creación de Tareas",
+        "implemented": 100,
+        "missing": null,
+        "priority": null
+      },
+      {
+        "requirement": "Subida de Documentos",
+        "implemented": 90,
+        "missing": "is_sensitive",
+        "priority": "CRITICAL"
+      },
+      {
+        "requirement": "Escaneo IA",
+        "implemented": 70,
+        "missing": "Campos compliance",
+        "priority": "HIGH"
+      },
+      {
+        "requirement": "Aprobación IA",
+        "implemented": 0,
+        "missing": "Flujo completo",
+        "priority": "CRITICAL"
+      },
+      {
+        "requirement": "Liberación Aduanal",
+        "implemented": 50,
+        "missing": "fiscal_entry_date",
+        "priority": "CRITICAL"
+      },
+      {
+        "requirement": "Recepción Inventario",
+        "implemented": 60,
+        "missing": "UMC/UMT/CTI",
+        "priority": "CRITICAL"
+      },
+      {
+        "requirement": "RLS por Rol",
+        "implemented": 40,
+        "missing": "Enmascaramiento costos",
+        "priority": "CRITICAL"
+      },
+      {
+        "requirement": "Deducción FIFO",
+        "implemented": 0,
+        "missing": "Implementación completa",
+        "priority": "CRITICAL"
+      },
+      {
+        "requirement": "Auditoría Completa",
+        "implemented": 35,
+        "missing": "6+ eventos faltantes",
+        "priority": "HIGH"
+      },
+      {
+        "requirement": "Validación CFDI",
+        "implemented": 0,
+        "missing": "Clave A1",
+        "priority": "MEDIUM"
+      }
+    ],
+    "conclusion": {
+      "currentStatus": "NO_APTO_PARA_OPERACIONES_REALES",
+      "strengths": [
+        "Arquitectura sólida con Next.js 15.3.3 y Supabase",
+        "Sistema de roles bien definido (6 roles)",
+        "IDs operativos inteligentes implementados",
+        "Integración con Google Gemini funcional",
+        "Documentación completa"
+      ],
+      "criticalGaps": [
+        "Campos de compliance aduanero mexicano no existen",
+        "Políticas RLS no protegen datos sensibles por rol",
+        "Flujos de negocio incompletos (faltan estados intermedios)",
+        "Deducción de inventario FIFO no implementada"
+      ],
+      "requiredActionsBeforeProduction": [
+        "Ejecutar scripts SQL de campos de compliance",
+        "Implementar RLS granular con enmascaramiento",
+        "Agregar flujo de aprobación IA",
+        "Implementar deducción FIFO automática",
+        "Completar eventos de auditoría",
+        "Validar con datos reales de pedimentos"
+      ],
+      "estimatedRemediationTime": "2-3 semanas de desarrollo",
+      "nextReviewRecommended": "Después de implementar correcciones críticas"
+    },
+    "digitalSignature": "AI-AUDIT-GLOBOSCE-20251126-001"
+  }
+}

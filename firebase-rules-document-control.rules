@@ -1,0 +1,90 @@
+// Colección para registrar todos los documentos con trazabilidad
+// Reemplaza la sección documents en firestore.rules
+match /documents/{documentId} {
+  allow get: if isSignedIn();
+  allow list: if isSignedIn();
+
+  // Solo permite crear documentos desde tareas verificadas
+  allow create: if isSignedIn() && shouldAllowDocumentCreate();
+  allow update: if shouldAllowDocumentUpdate(documentId);
+  allow delete: if shouldAllowDocumentDelete(documentId);
+}
+
+function shouldAllowDocumentCreate() {
+  // Solo se pueden crear documentos cuando existe una tarea válida
+  // Y se requiere documentación obligatoria para ciertas operaciones
+  return isSignedIn() &&
+    (request.resource.data.taskId == null ||  // Documentos generales
+     request.resource.data.taskId in getAllowedTaskIds());
+}
+
+function shouldAllowDocumentUpdate(documentId) {
+  return isSignedIn() &&
+    (isOwnerOfDocument(documentId) ||
+     isAdminUser());
+}
+
+function shouldAllowDocumentDelete(documentId) {
+  // Solo permite eliminar documentos si la operación asociada lo permite
+  return isSignedIn() &&
+    (isOwnerOfDocument(documentId) &&
+     getOperationAllowsDeletion(documentId));
+}
+
+function isOwnerOfDocument(documentId) {
+  return request.auth.uid in getDocumentOwners(documentId);
+}
+
+function getDocumentOwners(documentId) {
+  return get(/databases/$(database)/documents/documents/$(documentId)).data.owners;
+}
+
+function getAllowedTaskIds() {
+  // Lógica para obtener tareas válidas donde se pueden crear documentos
+  return [];
+}
+
+function getOperationAllowsDeletion(documentId) {
+  // Verificar si la operación asociada permite eliminar el documento
+  return true; // Implementar lógica específica
+}
+
+function isAdminUser() {
+  // Implementar lógica de roles de administrador
+  return false; // Placeholder
+}
+
+// Nueva colección: DocumentRegistry para trazabilidad completa
+match /documentRegistry/{registryId} {
+  allow read: if isSignedIn();
+  allow create: if isSignedIn() && isTaskOwnerForRegistry();
+  allow update: if isSignedIn() && isRegistryOwnerOrAuthorized(registryId);
+}
+
+function isTaskOwnerForRegistry() {
+  return request.resource.data.taskId == null ||
+         getTaskOwner(request.resource.data.taskId) == request.auth.uid;
+}
+
+function getTaskOwner(taskId) {
+  // Obtener propietario de la tarea
+  return get(/databases/$(database)/documents/tasks/$(taskId)).data.assignedAgentId;
+}
+
+function isRegistryOwnerOrAuthorized(registryId) {
+  let registry = get(/databases/$(database)/documents/documentRegistry/$(registryId));
+  return registry.data.owners.hasAny([request.auth.uid]);
+}
+
+// Nueva colección: OperationAudit para trazabilidad de operaciones
+match /operationAudit/{auditId} {
+  allow read: if isSignedIn();
+  allow create: if isSignedIn() && isOperationOwner();
+  allow update: if false; // Audit trail es inmutable
+}
+
+function isOperationOwner() {
+  // Permitir crear registros de auditoría solo al usuario que realiza la operación
+  return request.auth.uid == request.resource.data.userId &&
+         request.resource.data.timestamp == request.time;
+}
